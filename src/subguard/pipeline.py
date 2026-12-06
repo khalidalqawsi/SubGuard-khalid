@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from subguard.classifier.classifier import classify_public_page
 from subguard.flow_capture.capturer import FlowCapturer
 from subguard.judge.claude_judge import DEV_MODEL
 from subguard.judge.cli import main as judge_main
@@ -34,10 +35,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default=DEV_MODEL, help=f"Defaults to {DEV_MODEL}.")
     parser.add_argument("--screenshots", choices=("on", "off"), default="on")
     parser.add_argument("--only", help="Optional comma-separated requirement codes.")
-    parser.add_argument("--tiers", help="Optional comma-separated tiers.")
+    parser.add_argument(
+        "--tiers",
+        help="Comma-separated tiers; skips the classifier (FR2) when given.",
+    )
     args = parser.parse_args(argv)
 
     try:
+        tiers = args.tiers
+        if not tiers:
+            classification = classify_public_page(args.url)
+            print(
+                "Classified: "
+                f"{', '.join(classification.categories)} -> "
+                f"{', '.join(classification.applicable_tiers)} "
+                f"(confidence {classification.confidence:.0%})"
+            )
+            if classification.needs_manual_review:
+                print(
+                    "error: the service category is unclear, so the applicable tier "
+                    "cannot be chosen automatically. Re-run with --tiers "
+                    "(e.g. --tiers tier-2 or --tiers tier-1,tier-2).",
+                    file=sys.stderr,
+                )
+                return 3
+            tiers = ",".join(classification.applicable_tiers)
         flow = FlowCapturer(args.capture_dir).capture(
             args.url,
             args.flow_type,
@@ -57,8 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.only:
             judge_args.extend(["--only", args.only])
-        if args.tiers:
-            judge_args.extend(["--tiers", args.tiers])
+        judge_args.extend(["--tiers", tiers])
         judge_status = judge_main(judge_args)
         if judge_status:
             print(
